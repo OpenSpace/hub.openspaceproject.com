@@ -1,4 +1,5 @@
 import { GlobalConfig } from 'payload'
+import { isAdmin } from '@/Access'
 import { ITEM_TYPES } from '@/itemTypes'
 
 // Switches count as on when unset (allowImport as off), as in configs saved before they existed
@@ -6,6 +7,9 @@ export const SiteConfig: GlobalConfig = {
   slug: 'site-config',
   access: {
     read: () => true,
+    // Only admins change the site's switches and lists; Payload's default would let any
+    // logged-in user update the global
+    update: isAdmin,
   },
   fields: [
     {

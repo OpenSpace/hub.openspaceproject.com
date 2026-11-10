@@ -117,11 +117,21 @@ export const useOpenSpaceImport = (options: OpenSpaceImportOptions = {}) => {
           const staged: string[] = Object.values(
             (await openspace.walkDirectoryFiles(contentsDir, true)) ?? {}
           );
-          const marker = `/${stagingName}/contents/`;
-          // Paths inside the zip, always with /
+          const dir = normalizePath(contentsDir);
+          // Paths inside the zip, always with /. Bundles uploaded before the hub checked them
+          // for zip-slip entries are staged here instead of validated from recorded contents,
+          // so check the files that actually landed: every one must sit inside the staging
+          // folder, or the final unzip would write outside the destination
           const files = staged.map((abs) => {
             const path = normalizePath(abs);
-            return path.substring(path.indexOf(marker) + marker.length);
+            if (!path.startsWith(dir)) {
+              throw new Error(`ZIP entry escaped the staging folder: ${path}`);
+            }
+            const relative = path.substring(dir.length);
+            if (isUnsafeZipPath(relative)) {
+              throw new Error(`ZIP contains an unsafe path: ${relative}`);
+            }
+            return relative;
           });
           return { zipPath, contentsDir, files };
         })());

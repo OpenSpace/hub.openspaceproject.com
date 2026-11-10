@@ -1,5 +1,5 @@
 import type { Adapter } from '@payloadcms/plugin-cloud-storage/types'
-import type { CollectionBeforeChangeHook, Field } from 'payload'
+import type { CollectionBeforeChangeHook, Field, Validate } from 'payload'
 import { headersWithCors } from 'payload'
 import fs from 'fs'
 import fsPromises from 'fs/promises'
@@ -16,9 +16,19 @@ export const MEDIA_DIR = process.env.MEDIA_DIR || 'media'
 
 // The folder (relative to the collection's staticDir) a file is stored in. The cloud-storage
 // plugin passes it to the adapter as `prefix`
+// A folder is a user ID or UNASSIGNED_FOLDER; anything else would escape the root
+const validateUserFolder: Validate<string | null | undefined> = (value) =>
+  !value || value === UNASSIGNED_FOLDER || /^[0-9a-f]{24}$/i.test(value)
+    ? true
+    : 'Invalid storage folder'
+
 export const userFolderField: Field = {
   name: 'prefix',
   type: 'text',
+  // Only the server sets this (setUserFolder, or scripts through the local API): a client
+  // choosing its own folder could write outside the collection's root
+  access: { create: () => false, update: () => false },
+  validate: validateUserFolder,
   admin: { readOnly: true, description: 'Storage folder (the uploader’s user ID)' },
 }
 
@@ -35,9 +45,15 @@ export const setUserFolder: CollectionBeforeChangeHook = ({ data, originalDoc, r
 export const storageRoot = (staticDir: string | undefined, slug: string) =>
   path.resolve(staticDir || slug)
 
-// Path of a stored file; files from before folders existed have no prefix and sit in the root
-export const storedFilePath = (root: string, prefix: string | null | undefined, filename: string) =>
-  path.join(root, prefix || '', filename)
+// Path of a stored file; files from before folders existed have no prefix and sit in the root.
+// A prefix is a single folder name (a user ID, or UNASSIGNED_FOLDER); anything else would
+// point outside the collection's root, so refuse it rather than join it
+export const storedFilePath = (root: string, prefix: string | null | undefined, filename: string) => {
+  if (prefix && (path.isAbsolute(prefix) || /[/\\]/.test(prefix) || prefix.includes('..'))) {
+    throw new Error(`Invalid upload folder: ${JSON.stringify(prefix)}`)
+  }
+  return path.join(root, prefix || '', filename)
+}
 
 // Local-disk adapter for @payloadcms/plugin-cloud-storage that writes each file into its
 // `prefix` folder. URLs stay /api/<collection>/file/<filename>: filenames are still unique per
