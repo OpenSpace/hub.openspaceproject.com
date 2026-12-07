@@ -28,6 +28,7 @@ import {
   useAuth,
 } from '../contexts/AuthContext';
 import { useAuthenticatedRequest } from '../hooks/useAuthenticatedRequest';
+import { useBlockStrayFileDrops, useFileDrop } from '../hooks/useFileDrop';
 import { Item, ItemDetail } from '../types/items';
 import { apiUrl, uploadFile } from '@/utils/api';
 import { DESCRIPTION_MAX_LENGTH, TITLE_MAX_LENGTH } from '@/utils/fieldLimits';
@@ -49,6 +50,16 @@ const UploadLabel = ({ children }: { children: React.ReactNode }) => (
     <IconUpload size={16} />
     <span>{children}</span>
   </Group>
+);
+
+// Placeholder for an empty file picker, mentioning that a file can also be dropped onto it
+const DropPlaceholder = ({ children }: { children: React.ReactNode }) => (
+  <Stack gap={2} align="center">
+    <UploadLabel>{children}</UploadLabel>
+    <Text span size="xs">
+      or drag and drop it here
+    </Text>
+  </Stack>
 );
 
 const FileValue = ({ value }: { value: File | File[] | null }) => (
@@ -78,15 +89,21 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
       : undefined;
   const theme = useMantineTheme();
 
-  // Tall boxes for the two file pickers, with the placeholder or file name centered
-  const dropBoxStyle = {
+  // Tall boxes for the two file pickers, with the placeholder or file name centered. The dashed
+  // border marks them as drop targets and is highlighted while a file is dragged over them
+  const dropBoxStyle = (dragging: boolean) => ({
     height: 120,
     minHeight: 120,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     textAlign: 'center' as const,
-  };
+    borderStyle: 'dashed',
+    ...(dragging && {
+      borderColor: 'var(--mantine-primary-color-filled)',
+      backgroundColor: 'var(--mantine-primary-color-light)',
+    }),
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(
@@ -98,7 +115,7 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
   const [pendingSubmitValues, setPendingSubmitValues] = useState<any>(null);
   
   const [filelabel, setFilelabel] = useState<string>('Asset Files');
-  const [fileAccepts, setFileAccepts] = useState<string>('Asset Files');
+  const [fileAccepts, setFileAccepts] = useState<string>('*/*');
   const [filePlaceholder, setFilePlaceholder] = useState<string>('Upload a file');
 
   const typeOptions = withCurrent(siteConfig?.itemTypes, item?.type).map((type) => ({
@@ -216,6 +233,31 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
       setImagePreview(item?.image?.url ? apiUrl(item.image.url) : null);
     }
   };
+
+  const rejectDroppedFile = (file: File, expected: string) =>
+    notifications.show({
+      title: 'Unsupported File',
+      message: `"${file.name}" can't be used here. Expected ${expected}.`,
+      color: 'red',
+      icon: <IconX size={16} />,
+      autoClose: 5000,
+    });
+
+  const imageDrop = useFileDrop({
+    accept: 'image/*',
+    disabled: Boolean(uploadBlockedReason),
+    onDrop: handleImageChange,
+    onReject: (file) => rejectDroppedFile(file, 'an image'),
+  });
+
+  const assetDrop = useFileDrop({
+    accept: fileAccepts,
+    disabled: Boolean(uploadBlockedReason),
+    onDrop: handleAssetBundleUpload,
+    onReject: (file) => rejectDroppedFile(file, `one of: ${fileAccepts.split(',').join(', ')}`),
+  });
+
+  useBlockStrayFileDrops();
 
   // Upload image to media endpoint and return the ID
   const uploadImage = async (file: File): Promise<string> => {
@@ -531,13 +573,15 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
             <Stack gap="xs">
               <FileInput
                 label="Image"
-                placeholder={<UploadLabel>Upload an image</UploadLabel>}
+                placeholder={<DropPlaceholder>Upload an image</DropPlaceholder>}
                 accept="image/*"
+                value={imageFile}
                 onChange={handleImageChange}
                 disabled={Boolean(uploadBlockedReason)}
                 description={uploadBlockedReason}
                 valueComponent={FileValue}
-                styles={{ input: dropBoxStyle }}
+                styles={{ input: dropBoxStyle(imageDrop.dragging) }}
+                {...imageDrop.dropProps}
               />
 
               {imagePreview && (
@@ -563,7 +607,7 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
             <Stack gap="xs">
               <FileInput
                 label={filelabel}
-                placeholder={<UploadLabel>{filePlaceholder}</UploadLabel>}
+                placeholder={<DropPlaceholder>{filePlaceholder}</DropPlaceholder>}
                 accept={fileAccepts}
                 value={assetFile}
                 onChange={handleAssetBundleUpload}
@@ -572,7 +616,8 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
                 description={uploadBlockedReason}
                 valueComponent={FileValue}
                 required
-                styles={{ input: dropBoxStyle }}
+                styles={{ input: dropBoxStyle(assetDrop.dragging) }}
+                {...assetDrop.dropProps}
               />
 
               {item?.assetBundle && !assetFile && (
