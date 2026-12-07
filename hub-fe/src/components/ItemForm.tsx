@@ -490,7 +490,8 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
           <Textarea
             label="Description"
             placeholder="Enter item description"
-            minRows={4}
+            rows={8}
+            resize="vertical"
             required
             maxLength={DESCRIPTION_MAX_LENGTH}
             {...form.getInputProps('description')}
