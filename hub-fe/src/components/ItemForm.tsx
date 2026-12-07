@@ -1,4 +1,11 @@
 import { useEffect, useState } from 'react';
+import {
+  formatItemTypeExtensions,
+  hasItemTypeExtension,
+  isItemType,
+  ITEM_TYPE_EXTENSIONS,
+  ItemType,
+} from '@item-types';
 import { IconAlertCircle, IconCheck, IconUpload, IconX } from '@tabler/icons-react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -6,7 +13,6 @@ import {
   Button,
   Card,
   Code,
-  ComboboxItem,
   FileInput,
   Group,
   Modal,
@@ -43,6 +49,17 @@ interface ItemFormProps {
 // The API accepts the value an item already has even if it was since taken off the site config
 const withCurrent = (options: string[] = [], current?: string | null) =>
   current && !options.includes(current) ? [...options, current] : options;
+
+// Label of the file picker for each item type
+const FILE_LABELS: Record<ItemType, string> = {
+  asset: 'Asset or Zip',
+  profile: 'Profile',
+  recording: 'Recording File',
+  webpanel: 'Web Panel Zip',
+  config: 'Config File',
+  package: 'Package File',
+  showcomposer: 'ShowComposer Panel Zip',
+};
 
 // Icon and text as one centered unit, for the file pickers' placeholder and chosen file name
 const UploadLabel = ({ children }: { children: React.ReactNode }) => (
@@ -113,10 +130,6 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [showVersionConfirm, setShowVersionConfirm] = useState(false);
   const [pendingSubmitValues, setPendingSubmitValues] = useState<any>(null);
-  
-  const [filelabel, setFilelabel] = useState<string>('Asset Files');
-  const [fileAccepts, setFileAccepts] = useState<string>('*/*');
-  const [filePlaceholder, setFilePlaceholder] = useState<string>('Upload a file');
 
   const typeOptions = withCurrent(siteConfig?.itemTypes, item?.type).map((type) => ({
     value: type,
@@ -142,62 +155,46 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
       license: (value) => (value.trim().length > 0 ? null : 'License is required'),
       openspaceVersion: (value) =>
         value.trim().length > 0 ? null : 'OpenSpace Version is required',
-      assetBundle: (value) => (value ? null : 'A file is required to be loaded'),
+      assetBundle: (value, values) => {
+        if (!value) {
+          return 'A file is required to be loaded';
+        }
+        // Only a newly chosen file; an existing bundle was checked when it was uploaded
+        if (
+          value instanceof File &&
+          isItemType(values.type) &&
+          !hasItemTypeExtension(values.type, value.name)
+        ) {
+          return `${ITEM_TYPE_LABELS[values.type]} files must be ${formatItemTypeExtensions(values.type)}`;
+        }
+        return null;
+      },
     },
   });
+
+  // The file picker follows the selected type: its label and the extensions it offers and checks
+  const selectedType = isItemType(form.values.type) ? form.values.type : undefined;
+  const fileLabel = selectedType ? FILE_LABELS[selectedType] : 'File Upload';
+  const fileAccepts = selectedType ? ITEM_TYPE_EXTENSIONS[selectedType].join(',') : '*/*';
+  const expectedFile = selectedType ? `a ${formatItemTypeExtensions(selectedType)} file` : 'a file';
 
   // Update the asset bundle handler to just store the file without uploading
   const handleAssetBundleUpload = (file: File | null) => {
     setAssetFile(file);
     form.setFieldValue('assetBundle', file ?? item?.assetBundle?.id ?? null);
+    // The file picker's "All files" option lets any file through
+    if (file) {
+      form.validateField('assetBundle');
+    }
   };
 
-  //change the upload portion of the form based on type
-  const handleTypeChange = (_value: string | null, option: ComboboxItem | null) => {
-    switch (_value) {
-      case 'asset':
-        setFilelabel('Asset or Zip');
-        setFileAccepts('.zip,.asset,.jasset');
-        setFilePlaceholder('Upload a .asset, a .jasset, or .zip file');
-        break;
-      case 'profile':
-        setFilelabel('Profile');
-        setFileAccepts('.profile');
-        setFilePlaceholder('Upload a .profile file');
-        break;
-      case 'recording':
-        setFilelabel('Recording File');
-        setFileAccepts('.osrec,.osrectxt');
-        setFilePlaceholder('Upload a .osrec or .osrectxt file');
-        break;
-      case 'webpanel':
-        setFilelabel('Web Panel Zip');
-        setFileAccepts('.zip,.html');
-        setFilePlaceholder('Upload a .zip or index.html file');
-        break;
-      case 'config':
-        setFilelabel('Config File');
-        setFileAccepts('.json,.zip');
-        setFilePlaceholder('Upload a .json or .zip file');
-        break;
-      case 'package':
-        setFilelabel('Package File');
-        setFileAccepts('.zip');
-        setFilePlaceholder('Upload a .zip file');
-        break;
-      case 'showcomposer':
-        setFilelabel('ShowComposer Panel Zip');
-        setFileAccepts('.zip');
-        setFilePlaceholder('Upload a .zip file');
-        break;
-      default:
-        setFilelabel('File Upload');
-        setFileAccepts('*/*');
-        setFilePlaceholder('Upload a file');
-        break;
+  const handleTypeChange = (value: string | null) => {
+    form.setFieldValue('type', value || '');
+    // A file chosen earlier may not suit the new type
+    if (assetFile) {
+      form.validateField('assetBundle');
     }
-    return form.setFieldValue('type', option?.value || '');
-  }
+  };
 
   // Handle image change and upload to media endpoint
   const handleImageChange = (file: File | null) => {
@@ -254,7 +251,7 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
     accept: fileAccepts,
     disabled: Boolean(uploadBlockedReason),
     onDrop: handleAssetBundleUpload,
-    onReject: (file) => rejectDroppedFile(file, `one of: ${fileAccepts.split(',').join(', ')}`),
+    onReject: (file) => rejectDroppedFile(file, expectedFile),
   });
 
   useBlockStrayFileDrops();
@@ -606,8 +603,8 @@ export function ItemForm({ item, isEdit = false }: ItemFormProps) {
 
             <Stack gap="xs">
               <FileInput
-                label={filelabel}
-                placeholder={<DropPlaceholder>{filePlaceholder}</DropPlaceholder>}
+                label={fileLabel}
+                placeholder={<DropPlaceholder>Upload {expectedFile}</DropPlaceholder>}
                 accept={fileAccepts}
                 value={assetFile}
                 onChange={handleAssetBundleUpload}

@@ -10,13 +10,10 @@ import {
   readUsedOrOwnFiles,
   UPLOADS_DISABLED_MESSAGE,
 } from '@/Access'
-import { ITEM_TYPES } from '@/itemTypes'
+import { formatItemTypeExtensions, hasItemTypeExtension, isItemType, ITEM_TYPES } from '@/itemTypes'
 import { setUserFolder, UPLOADS_DIR, userFolderField } from '@/storage/userFolders'
-//Allow different types and file extensions based on type field:
-// Recording:   *.osrec    (binary)    *.osrectxt    (text)
-// Profile:   *.profile  and JSON file
-// Webpanel:   *.zip (with <folder>/index.html inside)    index.html
-// ShowComposer Panel:   *.zip
+// The file extensions each type allows are in ITEM_TYPE_EXTENSIONS (@/itemTypes); a .zip's
+// contents are checked per type in the validate-and-upload endpoint below
 
 const escapeRegExp = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -239,11 +236,14 @@ export const AssetBundles: CollectionConfig = {
             return apiError(`File is larger than ${MAX_BUNDLE_LABEL}`, 413)
           }
 
-          // Validate based on type
+          if (!isItemType(type)) {
+            return apiError('Invalid type specified', 400)
+          }
+          if (!hasItemTypeExtension(type, file.name)) {
+            return apiError(`File must be ${formatItemTypeExtensions(type)} for this type`, 400)
+          }
+
           const fileExt = path.extname(file.name).toLowerCase()
-          let isValid = false
-          let errorMessage = ''
-          let entryPath: string | undefined
           // Read the file and its zip entries once; every check below works on these
           const fileData = new Uint8Array(await file.arrayBuffer())
           const zipEntries = fileExt === '.zip' ? readBundleEntries(fileData) : undefined
@@ -252,74 +252,43 @@ export const AssetBundles: CollectionConfig = {
             return apiError(`ZIP contains an invalid path: ${unsafePath}`, 400)
           }
 
-          switch (type) {
-            case 'recording':
-              isValid = ['.osrec', '.osrectxt'].includes(fileExt)
-              errorMessage = 'Recording must be .osrec or .osrectxt file'
-              break
-
-            case 'profile':
-              isValid = ['.profile', '.json'].includes(fileExt)
-              errorMessage = 'Profile must be .profile or .json file'
-              break
-
-            case 'webpanel':
-              if (fileExt === '.zip') {
+          // A zip's contents must suit the type; any other allowed file is used as it is
+          let errorMessage: string | undefined
+          let entryPath: string | undefined
+          if (zipEntries) {
+            switch (type) {
+              case 'webpanel':
                 // index.html must sit in a top-level folder (e.g. apc40/index.html), since the
                 // import unzips straight into the user webpanels folder
-                isValid = Boolean(zipEntries && findZipEntry(zipEntries, /^[^/]+\/index\.html$/))
-                errorMessage = 'Webpanel ZIP must contain a folder with index.html inside (e.g. mypanel/index.html)'
-              } else {
-                isValid = fileExt === '.html'
-                errorMessage = 'Webpanel must be .zip with index.html or .html file'
-              }
-              break
-
-            case 'config':
-              if (fileExt === '.zip') {
-                isValid = Boolean(zipEntries && findZipEntry(zipEntries, /(^|\/)[^/]+\.json$/))
-                errorMessage = 'Config .zip must contain a .json file'
-              } else {
-                isValid = fileExt === '.json';
-                errorMessage = 'Config must be a .json file or be a .zip containing a .json file';
-              }
-              break
-            case 'asset':
-              if (fileExt === '.zip') {
-                entryPath =
-                  zipEntries && findAssetEntryPath(zipEntries, path.basename(file.name, '.zip'))
-                isValid = Boolean(entryPath)
-                errorMessage = 'Asset ZIP must contain *.asset or *.jasset with same name as zip file'
-              } else {
-                isValid = fileExt === '.asset' || fileExt === '.jasset'
-                errorMessage = 'Asset must be .asset file or .jasset file'
-              }
-              break
-            case 'showcomposer':
-              if (fileExt === '.zip') {
-                isValid = Boolean(zipEntries && findZipEntry(zipEntries, /(^|\/)data\.json$/))
-                errorMessage = 'ShowComposer Panel .zip must contain a data.json file'
-              } else {
-                isValid = false;
-                errorMessage = 'ShowComposer Panel must be a .zip file';
-              }
-              break
-            case 'package':
-              if (zipEntries) {
-                const packageError = checkPackageZip(zipEntries)
-                isValid = !packageError
-                errorMessage = packageError ?? ''
-              } else {
-                isValid = false
-                errorMessage = 'Package must be a .zip file'
-              }
-              break
-            default:
-              isValid = false
-              errorMessage = 'Invalid type specified'
+                if (!findZipEntry(zipEntries, /^[^/]+\/index\.html$/)) {
+                  errorMessage =
+                    'Webpanel ZIP must contain a folder with index.html inside (e.g. mypanel/index.html)'
+                }
+                break
+              case 'config':
+                if (!findZipEntry(zipEntries, /(^|\/)[^/]+\.json$/)) {
+                  errorMessage = 'Config .zip must contain a .json file'
+                }
+                break
+              case 'asset':
+                entryPath = findAssetEntryPath(zipEntries, path.basename(file.name, '.zip'))
+                if (!entryPath) {
+                  errorMessage =
+                    'Asset ZIP must contain *.asset or *.jasset with same name as zip file'
+                }
+                break
+              case 'showcomposer':
+                if (!findZipEntry(zipEntries, /(^|\/)data\.json$/)) {
+                  errorMessage = 'ShowComposer Panel .zip must contain a data.json file'
+                }
+                break
+              case 'package':
+                errorMessage = checkPackageZip(zipEntries)
+                break
+            }
           }
 
-          if (!isValid) {
+          if (errorMessage) {
             return apiError(errorMessage, 400)
           }
 

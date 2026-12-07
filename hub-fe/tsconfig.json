@@ -17,6 +17,7 @@
     "paths": {
       "@/*": ["./src/*"],
       "@payload-types": ["../hub-be/src/payload-types.ts"],
+      "@item-types": ["../hub-be/src/itemTypes.ts"],
       "@test-utils": ["./test-utils"]
     }
   },
