@@ -42,4 +42,4 @@ const runSeeds = async () => {
   }
 }
 
-runSeeds()
+await runSeeds()

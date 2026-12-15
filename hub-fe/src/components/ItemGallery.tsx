@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { IconSearch, IconTags, IconX } from '@tabler/icons-react';
 import {
   Alert,
@@ -28,10 +28,10 @@ const tagGroupRank = (type: string) => {
 interface ItemGalleryProps {
   items?: ItemCard[];
   loading?: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  onLoadMore: () => void;
   error?: string | null;
-  currentPage: number;
-  totalPages: number;
-  onPageChange: (page: number) => void;
   searchQuery: string;
   onSearch: (query: string) => void;
   onSort: (sort: string) => void;
@@ -45,10 +45,10 @@ interface ItemGalleryProps {
 const ItemGallery: React.FC<ItemGalleryProps> = ({
   items: propItems,
   loading: propLoading,
+  loadingMore,
+  hasMore,
+  onLoadMore,
   error: propError,
-  currentPage,
-  totalPages,
-  onPageChange,
   searchQuery,
   onSearch,
   onSort,
@@ -59,6 +59,29 @@ const ItemGallery: React.FC<ItemGalleryProps> = ({
   onTagRemove,
 }) => {
   const [showTags, setShowTags] = useState(false);
+
+  // Load the next page when the end of the list comes within a screen or so of view. A new
+  // observer after each page reports right away if the end is still in view, so a tall
+  // window fills up. It pauses after a failed page, until Try again is clicked
+  const endRef = useRef<HTMLDivElement>(null);
+  const canLoadMore = hasMore && !propLoading && !loadingMore && !propError;
+  const itemCount = propItems?.length ?? 0;
+  useEffect(() => {
+    const end = endRef.current;
+    if (!canLoadMore || !end) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMore();
+        }
+      },
+      { rootMargin: '0px 0px 800px 0px' }
+    );
+    observer.observe(end);
+    return () => observer.disconnect();
+  }, [canLoadMore, onLoadMore, itemCount]);
 
   // Tags across every item matching the current filters (from the API, not just this page),
   // minus the ones already selected, grouped by type in a fixed order
@@ -155,7 +178,7 @@ const ItemGallery: React.FC<ItemGalleryProps> = ({
         </Stack>
       )}
 
-      {propError ? (
+      {propError && !propItems?.length ? (
         <Alert color="red" title="Error" variant="light">
           {propError}
         </Alert>
@@ -204,26 +227,22 @@ const ItemGallery: React.FC<ItemGalleryProps> = ({
             ))}
           </SimpleGrid>
 
-          {/* Pagination controls */}
-          <Group justify="center" mt="md" mb="md">
-            <Button
-              variant="light"
-              onClick={() => onPageChange(currentPage - 1)}
-              disabled={currentPage <= 1}
-            >
-              Previous
-            </Button>
-            <Text>
-              Page {currentPage} of {totalPages}
-            </Text>
-            <Button
-              variant="light"
-              onClick={() => onPageChange(currentPage + 1)}
-              disabled={currentPage >= totalPages}
-            >
-              Next
-            </Button>
-          </Group>
+          <div ref={endRef} />
+          {loadingMore && (
+            <Center>
+              <Loader color="var(--hub-color-heading)" />
+            </Center>
+          )}
+          {propError && (
+            <Alert color="red" title="Could not load more items" variant="light">
+              <Stack gap="xs" align="flex-start">
+                <Text size="sm">{propError}</Text>
+                <Button variant="light" color="red" size="xs" onClick={onLoadMore}>
+                  Try again
+                </Button>
+              </Stack>
+            </Alert>
+          )}
         </>
       )}
     </Stack>

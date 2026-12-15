@@ -15,6 +15,7 @@
     "payload": "cross-env NODE_OPTIONS=--no-deprecation payload",
     "start": "cross-env NODE_OPTIONS=--no-deprecation next start",
     "seed": "payload run ./src/scripts/run-seed.ts",
+    "seed:from-hub": "payload run ./src/scripts/run-seed-from-hub.ts",
     "backfill:favorites-count": "payload run ./src/scripts/run-backfill-favorites-count.ts",
     "backfill:openspace-version-tags": "payload run ./src/scripts/run-backfill-openspace-version-tags.ts",
     "backfill:title-lower": "payload run ./src/scripts/run-backfill-title-lower.ts",

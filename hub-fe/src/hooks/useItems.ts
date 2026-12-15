@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import debounce from 'lodash.debounce';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { stringify } from 'qs-esm';
 import { useSearchParams } from 'react-router-dom';
 import { TagRef } from '@/types/items';
@@ -43,16 +42,18 @@ interface UseItemsOptions {
 
 interface UseItemsReturn {
   items: ItemCard[];
+  // The items shown don't match the current filters yet
   loading: boolean;
+  // The next page is being fetched, to add to the items shown
+  loadingMore: boolean;
+  hasMore: boolean;
   error: string | null;
-  currentPage: number;
-  totalPages: number;
   searchQuery: string;
   sortBy: string;
   selectedTags: TagRef[];
   // Tags across all items matching the search and selected tags (not just this page)
   tagFacets: TagFacet[];
-  handlePageChange: (page: number) => void;
+  loadMore: () => void;
   handleSearch: (query: string) => void;
   handleSort: (sort: string) => void;
   handleTagSelect: (tag: TagRef) => void;
@@ -61,19 +62,45 @@ interface UseItemsReturn {
 
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
+// The pages loaded so far for one set of filters, which `key` identifies
+interface Results {
+  key: string;
+  items: ItemCard[];
+  pagesLoaded: number;
+  totalPages: number;
+  error: string | null;
+}
+
+const sortClause = (sort: string) =>
+  sort === 'title'
+    ? 'titleLower'
+    : sort === 'oldest'
+      ? 'createdAt'
+      : sort === 'mostFavorited'
+        ? '-favoritesCount'
+        : '-createdAt';
+
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : 'An error occurred');
+
 export function useItems({
   limit = 12,
   additionalWhere = {},
   initialSort = 'newest',
 }: UseItemsOptions = {}): UseItemsReturn {
-  const [items, setItems] = useState<ItemCard[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [totalPages, setTotalPages] = useState(1);
+  const [results, setResults] = useState<Results>({
+    key: '',
+    items: [],
+    pagesLoaded: 0,
+    totalPages: 0,
+    error: null,
+  });
+  const [loadingMore, setLoadingMore] = useState(false);
+  // The page being fetched by loadMore, so scrolling doesn't ask for it twice
+  const loadingMoreRef = useRef<string | null>(null);
   const [tagFacets, setTagFacets] = useState<TagFacet[]>([]);
 
-  // The filters live in the URL (?q=&sort=&tag=&tag=&page=), so reloading, the back button
-  // and shared links keep them. Defaults are left out of the URL
+  // The filters live in the URL (?q=&sort=&tag=&tag=), so reloading, the back button and
+  // shared links keep them. Defaults are left out of the URL
   const [searchParams, setSearchParams] = useSearchParams();
   const searchQuery = searchParams.get('q') ?? '';
   const sortParam = searchParams.get('sort');
@@ -81,7 +108,6 @@ export function useItems({
     sortParam && SORT_OPTIONS.some((option) => option.value === sortParam)
       ? sortParam
       : initialSort;
-  const currentPage = Math.max(1, Number.parseInt(searchParams.get('page') ?? '', 10) || 1);
   const tagsKey = searchParams.getAll('tag').join(',');
   const tagIds = useMemo(
     () => [...new Set(tagsKey.split(',').filter((id) => TAG_ID.test(id)))],
@@ -167,91 +193,109 @@ export function useItems({
     [buildWhere, facetCache]
   );
 
-  const fetchItems = useCallback(
+  const fetchPage = useCallback(
     async (page: number, search: string, sort: string, tags: string[]) => {
-      try {
-        setLoading(true);
-
-        const where = buildWhere(search, tags);
-
-        // Build the sort clause
-        const sortClause =
-          sort === 'title'
-            ? 'titleLower'
-            : sort === 'oldest'
-              ? 'createdAt'
-              : sort === 'mostFavorited'
-                ? '-favoritesCount'
-                : '-createdAt';
-
-        // Build the query object
-        const query = {
-          ...itemCardQuery,
-          where,
-          sort: sortClause,
-          limit,
-          page,
-        };
-
-        // Create cache key
-        const cacheKey = JSON.stringify(query);
-
-        // Check cache first
-        const cachedData = searchCache.get(cacheKey);
-        if (cachedData && Date.now() - cachedData.timestamp < CACHE_TTL) {
-          setItems(cachedData.docs);
-          setTotalPages(cachedData.totalPages);
-          setError(null);
-          setLoading(false);
-          return;
-        } else {
-          searchCache.delete(cacheKey);
-        }
-
-        // Convert query object to query string using qs-esm
-        const stringifiedQuery = stringify(query, { addQueryPrefix: true });
-
-        const data = await apiFetch<PaginatedResponse>(`/api/items${stringifiedQuery}`);
-
-        // Cache the results
-        searchCache.set(cacheKey, {
-          ...data,
-          timestamp: Date.now(),
-        });
-
-        setItems(data.docs);
-        setTotalPages(data.totalPages);
-        setError(null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'An error occurred');
-      } finally {
-        setLoading(false);
+      const query = {
+        ...itemCardQuery,
+        where: buildWhere(search, tags),
+        sort: sortClause(sort),
+        limit,
+        page,
+      };
+      const cacheKey = JSON.stringify(query);
+      const cached = searchCache.get(cacheKey);
+      if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+        return cached;
       }
+      const data = await apiFetch<PaginatedResponse>(
+        `/api/items${stringify(query, { addQueryPrefix: true })}`
+      );
+      const entry = { ...data, timestamp: Date.now() };
+      searchCache.set(cacheKey, entry);
+      return entry;
     },
     [buildWhere, limit, searchCache]
   );
 
-  // Debounced search handler
-  const debouncedFetch = useMemo(
-    () =>
-      debounce((page: number, search: string, sort: string, tags: string[]) => {
-        fetchItems(page, search, sort, tags);
-      }, 100), // 300ms delay
-    [fetchItems]
-  );
+  // Only search if the query is empty or has at least 2 characters
+  const searchable = searchQuery.length !== 1;
+  const filtersKey = JSON.stringify([searchQuery, sortBy, tagIds, additionalWhereKey]);
+  const loading = searchable && results.key !== filtersKey;
 
-  // Effect for handling search changes
+  // A change of filters starts over from the first page. Until it arrives the previous items
+  // stay on screen, and pages still arriving for them are dropped by loadMore
   useEffect(() => {
-    // Only search if query is empty or has at least 2 characters
-    if (searchQuery.length === 0 || searchQuery.length >= 2) {
-      debouncedFetch(currentPage, searchQuery, sortBy, tagIds);
+    if (!searchable) {
+      return;
     }
-
-    // Cleanup
+    let cancelled = false;
+    const timeout = setTimeout(async () => {
+      try {
+        const data = await fetchPage(1, searchQuery, sortBy, tagIds);
+        if (!cancelled) {
+          setResults({
+            key: filtersKey,
+            items: data.docs,
+            pagesLoaded: 1,
+            totalPages: data.totalPages,
+            error: null,
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setResults({
+            key: filtersKey,
+            items: [],
+            pagesLoaded: 0,
+            totalPages: 0,
+            error: errorMessage(err),
+          });
+        }
+      }
+    }, 100);
     return () => {
-      debouncedFetch.cancel();
+      cancelled = true;
+      clearTimeout(timeout);
     };
-  }, [currentPage, searchQuery, sortBy, tagIds, debouncedFetch]);
+  }, [searchable, filtersKey, fetchPage, searchQuery, sortBy, tagIds]);
+
+  const loadMore = useCallback(async () => {
+    const { key, pagesLoaded, totalPages } = results;
+    const page = pagesLoaded + 1;
+    const marker = `${key}#${page}`;
+    if (key !== filtersKey || page > totalPages || loadingMoreRef.current === marker) {
+      return;
+    }
+    loadingMoreRef.current = marker;
+    setLoadingMore(true);
+    // Only add to the results the page was asked for, if the filters haven't changed since
+    const isCurrent = (prev: Results) => prev.key === key && prev.pagesLoaded === pagesLoaded;
+    try {
+      const data = await fetchPage(page, searchQuery, sortBy, tagIds);
+      setResults((prev) => {
+        if (!isCurrent(prev)) {
+          return prev;
+        }
+        // Items added since the first page push the later ones along, so one can be on
+        // two pages
+        const seen = new Set(prev.items.map((item) => item.id));
+        return {
+          ...prev,
+          items: [...prev.items, ...data.docs.filter((item) => !seen.has(item.id))],
+          pagesLoaded: page,
+          totalPages: data.totalPages,
+          error: null,
+        };
+      });
+    } catch (err) {
+      setResults((prev) => (isCurrent(prev) ? { ...prev, error: errorMessage(err) } : prev));
+    } finally {
+      if (loadingMoreRef.current === marker) {
+        loadingMoreRef.current = null;
+        setLoadingMore(false);
+      }
+    }
+  }, [results, filtersKey, fetchPage, searchQuery, sortBy, tagIds]);
 
   // Tag options only depend on the filters, not the page or sort order
   useEffect(() => {
@@ -312,10 +356,6 @@ export function useItems({
     };
   }, [tagIds, knownTags, setSearchParams]);
 
-  const handlePageChange = (page: number) => {
-    updateParams({ page: page > 1 ? String(page) : null });
-  };
-
   // Typing replaces the history entry, so Back skips the search's intermediate states.
   // flushSync keeps the controlled search box from losing keystrokes to a transition
   const handleSearch = (query: string) => {
@@ -338,16 +378,16 @@ export function useItems({
   };
 
   return {
-    items,
+    items: results.items,
     loading,
-    error,
-    currentPage,
-    totalPages,
+    loadingMore,
+    hasMore: results.pagesLoaded < results.totalPages,
+    error: results.error,
     searchQuery,
     sortBy,
     selectedTags,
     tagFacets,
-    handlePageChange,
+    loadMore,
     handleSearch,
     handleSort,
     handleTagSelect,

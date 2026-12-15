@@ -12,13 +12,13 @@ export function ItemsPage({
     items,
     loading,
     error,
-    currentPage,
-    totalPages,
+    loadingMore,
+    hasMore,
     searchQuery,
     sortBy,
     selectedTags,
     tagFacets,
-    handlePageChange,
+    loadMore,
     handleSearch,
     handleSort,
     handleTagSelect,
@@ -33,9 +33,9 @@ export function ItemsPage({
         items={items}
         loading={loading}
         error={error}
-        currentPage={currentPage}
-        totalPages={totalPages}
-        onPageChange={handlePageChange}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        onLoadMore={loadMore}
         searchQuery={searchQuery}
         onSearch={handleSearch}
         onSort={handleSort}
